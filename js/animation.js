@@ -18,16 +18,22 @@
     showReplayButton: true,  // "Watch it again" button at the end of the letter
     twinkleCount: 34,        // number of extra twinkling stars in the sky
 
-    // 🎵 Music that starts when the envelope is tapped.
+    // 🎵 BACKGROUND music: plays from the start and stops when the envelope is tapped.
+    // Put your mp3 in the /audio folder and set its file name here ('' = none).
+    startScreen: true,       // shows a "Tap to begin" screen first. Browsers only allow sound after a tap,
+                             // so this is the way to make the music start right when the site opens.
+    startScreenText: 'Tap to begin',
+    backgroundMusic: 'audio/Background.mp3',
+    backgroundVolume: 0.6,
+    backgroundFadeIn: 2000,  // ms
+    backgroundFadeOut: 1500, // ms to fade out when the envelope is tapped
+
+    // 🎵 Music that starts when the envelope is tapped (set '' if you only want the background music).
     // Put your mp3 in the /audio folder and set its file name here ('' = no music).
     music: 'audio/New_Project (4).mp3',
-    musicVolume: 1,        // 0 (silent) to 1 (full)
+    musicVolume: 0.7,        // 0 (silent) to 1 (full)
     musicFadeIn: 2500,       // ms to fade in
     musicLoop: true,
-
-    backgroundMusic: 'audio/Background.mp3',  // plays until the envelope is tapped ('' = none)
-    backgroundVolume: 0.5,
-    backgroundFadeOut: 1500,                  // ms to fade out when the envelope is tapped
   };
 
   /* Timing of every step in milliseconds. Also pushed into the CSS. */
@@ -66,6 +72,7 @@
   const replayBtn = $('#replayBtn');
   const fx = $('#fx');
   const muteBtn = $('#muteBtn');
+  const gate = $('#gate');
 
   let stage = 'intro';       // intro -> blowing -> sealed -> opening -> open
   const setStage = (s) => { stage = s; app.dataset.stage = s; };
@@ -177,8 +184,8 @@
   /* ---------- Part 1: blow the candle -> sealed envelope ---------- */
   async function blowCandle() {
     if (stage !== 'intro') return;          // ignore repeat clicks
+    try { startBackgroundMusic(); } catch (err) { console.warn('Music error:', err); }
     setStage('blowing');
-    startBackground();
     blowBtn.disabled = true;
     flag('is-blowing');
 
@@ -224,41 +231,84 @@
   }
 
   /* ---------- Music ---------- */
-  let song = null;
-  let bg = null, allMuted = false;
+  let muted = false;
+  const tracks = [];
 
-  function startBackground() {
-    if (!CONFIG.backgroundMusic) return;
-    bg = new Audio(CONFIG.backgroundMusic);
-    bg.loop = true;
-    bg.volume = CONFIG.backgroundVolume;
-    bg.muted = allMuted;
-    bg.play().then(() => { muteBtn.hidden = false; }).catch(() => { bg = null; });
-  }
-
-  function stopBackground() {
-    if (!bg) return;
-    const track = bg, v0 = track.volume, t0 = performance.now();
-    bg = null;
-    const fade = (now) => {
-      const k = Math.min((now - t0) / CONFIG.backgroundFadeOut, 1);
-      track.volume = v0 * (1 - k);
-      if (k < 1) requestAnimationFrame(fade); else track.pause();
+  function fadeTo(track, to, ms, done) {
+    const from = track.audio.volume, t0 = performance.now();
+    const step = (now) => {
+      const k = Math.min((now - t0) / Math.max(ms, 1), 1);
+      track.audio.volume = Math.max(0, Math.min(1, from + (to - from) * k));
+      if (k < 1) requestAnimationFrame(step); else if (done) done();
     };
-    requestAnimationFrame(fade);
+    requestAnimationFrame(step);
   }
-  muteBtn.addEventListener('click', () => {
-    allMuted = !allMuted;
-    [bg, song].forEach((t) => { if (t) t.muted = allMuted; });
-    muteBtn.classList.toggle('is-muted', allMuted);
-    muteBtn.setAttribute('aria-label', allMuted ? 'Unmute music' : 'Mute music');
+
+  function playTrack(src, { volume, fadeIn, loop }) {
+    if (!src) return null;
+    try {
+      const track = { audio: new Audio(src), failed: false };
+      track.audio.loop = loop;
+      track.audio.volume = 0;
+      track.audio.muted = muted;
+      tracks.push(track);
+      const p = track.audio.play();
+      if (p && p.then) {
+        p.then(() => {
+          if (muteBtn) muteBtn.hidden = false;
+          fadeTo(track, volume, fadeIn);
+        }).catch(() => { track.failed = true; });   // missing file or blocked by the browser: carry on silently
+      }
+      return track;
+    } catch (err) {                                  // any audio problem: stay silent, never break the page
+      console.warn('Music error:', err);
+      return null;
+    }
+  }
+
+  /* Background music: plays from the start of the experience and stops (fades out)
+     the moment the envelope is tapped. */
+  let bgTrack = null;
+  function startBackgroundMusic() {
+    if (!CONFIG.backgroundMusic) return;
+    if (stage === 'opening' || stage === 'open') return;          // never restart after the envelope tap
+    if (bgTrack && !bgTrack.failed) return;                       // already playing
+    bgTrack = playTrack(CONFIG.backgroundMusic, {
+      volume: CONFIG.backgroundVolume, fadeIn: CONFIG.backgroundFadeIn, loop: true });
+  }
+  function stopBackgroundMusic() {
+    if (!bgTrack) return;
+    const t = bgTrack; bgTrack = null;
+    fadeTo(t, 0, CONFIG.backgroundFadeOut, () => t.audio.pause());
+  }
+
+  /* Browsers only allow sound after a tap/click. We try right away, and if the browser
+     refuses, the first tap anywhere (at the latest, "Blow the Candle!") starts it. */
+  function unlockBackgroundMusic() {
+    startBackgroundMusic();
+    if (bgTrack && !bgTrack.failed) {
+      window.removeEventListener('pointerdown', unlockBackgroundMusic);
+      window.removeEventListener('keydown', unlockBackgroundMusic);
+    }
+  }
+
+  /* Music that starts when the envelope is tapped */
+  function startMusic() {
+    playTrack(CONFIG.music, { volume: CONFIG.musicVolume, fadeIn: CONFIG.musicFadeIn, loop: CONFIG.musicLoop });
+  }
+
+  if (muteBtn) muteBtn.addEventListener('click', () => {
+    muted = !muted;
+    tracks.forEach((t) => { t.audio.muted = muted; });
+    muteBtn.classList.toggle('is-muted', muted);
+    muteBtn.setAttribute('aria-label', muted ? 'Unmute music' : 'Mute music');
   });
 
   /* ---------- Part 2: open the envelope -> letter ---------- */
   async function openEnvelope() {
     if (stage !== 'sealed') return;
-    stopBackground();
-    startMusic();
+    // Music problems must never be able to block the envelope from opening
+    try { stopBackgroundMusic(); startMusic(); } catch (err) { console.warn('Music error:', err); }
     setStage('opening');
     flag('is-sealed', false);
     flag('is-opening');
@@ -321,7 +371,35 @@
   renderMessage();
   deckleEdge();
 
+  // The buttons come FIRST, so nothing below can ever stop them from working
   blowBtn.addEventListener('click', blowCandle);
   envHit.addEventListener('click', openEnvelope);
   replayBtn.addEventListener('click', () => window.location.reload());
+
+  try {
+    startBackgroundMusic();                                 // works if the browser allows autoplay
+    window.addEventListener('pointerdown', unlockBackgroundMusic);
+    window.addEventListener('keydown', unlockBackgroundMusic);
+
+    /* "Tap to begin" screen: that first tap is what lets the browser play sound, so the music
+       starts the instant the page is entered, and the intro animations start together with it. */
+    if (gate && CONFIG.startScreen && CONFIG.backgroundMusic) {
+      const label = gate.querySelector('span');
+      if (label) label.textContent = CONFIG.startScreenText;
+      gate.hidden = false;
+      document.body.classList.add('gated');
+      gate.addEventListener('click', () => {
+        try { startBackgroundMusic(); } catch (err) { console.warn(err); }
+        document.body.classList.remove('gated');
+        gate.classList.add('leaving');
+        setTimeout(() => gate.remove(), 900);
+      });
+    } else if (gate) {
+      gate.remove();
+    }
+  } catch (err) {
+    console.warn('Start screen / music setup failed:', err);
+    document.body.classList.remove('gated');
+    if (gate) gate.remove();
+  }
 })();
